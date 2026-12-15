@@ -33,7 +33,6 @@ aiosignal==1.4.0
 appdirs==1.4.4
     # via
     #   -c docker-base-gpu-build/requirements.txt
-    #   katsdpsigproc
     #   pycuda
 astropy==6.1.7
     # via
@@ -145,7 +144,7 @@ katsdpmodels @ git+https://github.com/ska-sa/katsdpmodels@f7676b656902f6ef7b3836
     # via -r requirements.in
 katsdpservices @ git+https://github.com/ska-sa/katsdpservices@5a246347ee4adcf683e604a0be54010355f21643
     # via -r requirements.in
-katsdpsigproc @ git+https://github.com/ska-sa/katsdpsigproc@a4ea16e83574ad111288689dacf1823df4ab1d76
+katsdpsigproc @ git+https://github.com/ska-sa/katsdpsigproc@b94bea1f1c990262a2363275c6fdb6f9491fe9f3
     # via -r requirements.in
 katsdptelstate @ git+https://github.com/ska-sa/katsdptelstate@44614360b51bc82eac468b8777876b5b2dc53b14
     # via
@@ -228,6 +227,7 @@ platformdirs==4.12.4
     # via
     #   -c docker-base-build/base-requirements.txt
     #   -c docker-base-gpu-build/requirements.txt
+    #   katsdpsigproc
     #   pyopencl
     #   pytools
 prompt-toolkit==3.0.53

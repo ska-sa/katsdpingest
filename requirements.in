@@ -8,6 +8,6 @@ spead2
 katdal @ git+https://github.com/ska-sa/katdal
 katpoint @ git+https://github.com/ska-sa/katpoint
 katsdpmodels[aiohttp] @ git+https://github.com/ska-sa/katsdpmodels
-katsdpsigproc[CUDA,OpenCL] @ git+https://github.com/ska-sa/katsdpsigproc@uvpipjammy
+katsdpsigproc[cuda,opencl] @ git+https://github.com/ska-sa/katsdpsigproc
 katsdpservices[argparse,aiomonitor] @ git+https://github.com/ska-sa/katsdpservices
 katsdptelstate[aio] @ git+https://github.com/ska-sa/katsdptelstate
