@@ -2,7 +2,14 @@
 from setuptools import setup, find_packages
 
 
-tests_require = ['nose', 'asynctest', 'async_timeout', 'katsdpsigproc[test]']
+tests_require = [
+    'pytest',
+    'pytest-asyncio',
+    'pytest-cov',
+    'pytest-mock',
+    'async_timeout',
+    'katsdpsigproc[test]',
+]
 
 
 setup(
@@ -17,10 +24,10 @@ setup(
         "scripts/ingest.py",
         "scripts/ingest_autotune.py"
     ],
+    python_requires='>=3.9',
     setup_requires=['katversion'],
     install_requires=[
         'aiokatcp>=0.7.0',   # Need 0.7 for auto_strategy
-        'aiomonitor',
         'numpy>=1.13.0',     # For np.unique with axis (might really need a higher version)
         'spead2>=3.0.1',
         'katsdpsigproc',

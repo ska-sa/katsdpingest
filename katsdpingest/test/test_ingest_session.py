@@ -2,23 +2,22 @@
 
 import logging
 import re
-from unittest import mock
+from unittest import mock, TestCase
 
 import numpy as np
-from nose.tools import (
-    assert_equal, assert_is, assert_regex, assert_is_none, assert_is_not_none,
-    assert_logs, assert_raises, assert_true
-)
-import asynctest
-from katsdpsigproc.test.test_accel import device_test
 import katsdptelstate.aio
 import katsdpmodels.fetch.aiohttp
 import katsdpmodels.rfi_mask
 import katsdpmodels.band_mask
 import katpoint
+import pytest
 
 from katsdpingest import ingest_session
 from katsdpingest.utils import Range, cbf_telstate_view
+
+
+# XXX Drop-in replacement for nose.tools.assert_logs; consider `caplog` in future
+assert_logs = TestCase().assertLogs
 
 
 def fake_cbf_attr(n_antennas, n_xengs=4):
@@ -51,8 +50,9 @@ def fake_cbf_attr(n_antennas, n_xengs=4):
     return cbf_attr
 
 
-class TestSystemAttrs(asynctest.TestCase):
-    async def setUp(self):
+class TestSystemAttrs:
+    @pytest.fixture(autouse=True)
+    async def _setup(self):
         self.values = {
             'i0_bandwidth': 856000000.0,
             'i0_sync_time': 1234567890.0,
@@ -94,24 +94,23 @@ class TestSystemAttrs(asynctest.TestCase):
     async def test(self):
         telstate_cbf = await cbf_telstate_view(self.telstate,
                                                'i1_baseline_correlation_products')
-        with asynctest.patch('katsdpmodels.fetch.aiohttp.Fetcher.get', autospec=True) as fetch:
+        with mock.patch('katsdpmodels.fetch.aiohttp.Fetcher.get', autospec=True) as fetch:
             async with katsdpmodels.fetch.aiohttp.TelescopeStateFetcher(self.telstate) as fetcher:
                 attrs = await ingest_session.SystemAttrs.create(
                     fetcher,
                     telstate_cbf,
                     ['m000', 'm001']
                 )
-                assert_equal(self.expected_cbf_attr, attrs.cbf_attr)
-                assert_equal([katpoint.Antenna(self.values['m001_observer'])],
-                             attrs.antennas)
-                assert_is_not_none(attrs.rfi_mask_model)
-                assert_is_not_none(attrs.band_mask_model)
-                assert_equal(fetch.mock_calls, [
+                assert self.expected_cbf_attr == attrs.cbf_attr
+                assert [katpoint.Antenna(self.values['m001_observer'])] == attrs.antennas
+                assert attrs.rfi_mask_model is not None
+                assert attrs.band_mask_model is not None
+                assert fetch.mock_calls == [
                     mock.call(mock.ANY, 'https://test.invalid/models/rfi_mask/fixed/dummy.h5',
                               katsdpmodels.rfi_mask.RFIMask),
                     mock.call(mock.ANY, 'https://test.invalid/models/band_mask/fixed/dummy.h5',
                               katsdpmodels.band_mask.BandMask)
-                ])
+                ]
 
     async def test_no_models(self):
         await self.telstate.delete('sdp_model_base_url')
@@ -124,20 +123,20 @@ class TestSystemAttrs(asynctest.TestCase):
                     telstate_cbf,
                     ['m000', 'm001']
                 )
-        assert_regex(cm.output[0], re.compile('.*Failed to load rfi_mask model.*', re.M))
-        assert_regex(cm.output[1], re.compile('.*Failed to load band_mask model.*', re.M))
-        assert_is_none(attrs.rfi_mask_model)
-        assert_is_none(attrs.band_mask_model)
+        assert re.search(re.compile('.*Failed to load rfi_mask model.*', re.M), cm.output[0])
+        assert re.search(re.compile('.*Failed to load band_mask model.*', re.M), cm.output[1])
+        assert attrs.rfi_mask_model is None
+        assert attrs.band_mask_model is None
 
 
-class TestTimeAverage(asynctest.TestCase):
+class TestTimeAverage:
     def test_constructor(self):
-        avg = ingest_session._TimeAverage(3, asynctest.CoroutineMock(name='flush'))
-        assert_equal(3, avg.ratio)
-        assert_is(None, avg._start_idx)
+        avg = ingest_session._TimeAverage(3, mock.AsyncMock(name='flush'))
+        assert 3 == avg.ratio
+        assert None is avg._start_idx
 
     async def test_add_index(self):
-        avg = ingest_session._TimeAverage(3, asynctest.CoroutineMock(name='flush'))
+        avg = ingest_session._TimeAverage(3, mock.AsyncMock(name='flush'))
         await avg.add_index(0)
         await avg.add_index(2)
         await avg.add_index(1)  # Test time reordering
@@ -146,16 +145,16 @@ class TestTimeAverage(asynctest.TestCase):
         await avg.add_index(3)  # Skip first frame in the group
         avg.flush.assert_called_once_with(0)
         avg.flush.reset_mock()
-        assert_equal(3, avg._start_idx)
+        assert 3 == avg._start_idx
 
         await avg.add_index(12)  # Skip some whole groups
         avg.flush.assert_called_once_with(1)
         avg.flush.reset_mock()
-        assert_equal(12, avg._start_idx)
+        assert 12 == avg._start_idx
 
         await avg.finish()
         avg.flush.assert_called_once_with(4)
-        assert_is(None, avg._start_idx)
+        assert None is avg._start_idx
 
 
 def test_split_array():
@@ -185,15 +184,15 @@ def test_fast_unique():
         [0, 1, 0, 0, 1, 0, 1, 1]
     ], dtype=bool)
     comp, indices = ingest_session._fast_unique(a)
-    assert_equal(comp.shape, (3, 8))
-    assert_equal(indices.shape, (7,))
-    assert_true(np.all(0 <= indices))
-    assert_true(np.all(indices < len(comp)))
+    assert comp.shape == (3, 8)
+    assert indices.shape == (7,)
+    assert np.all(0 <= indices)
+    assert np.all(indices < len(comp))
     np.testing.assert_equal(comp[indices], a)
 
 
-class TestTelstateReceiver(asynctest.TestCase):
-    def setUp(self):
+class TestTelstateReceiver:
+    def setup_method(self):
         self.telstate = katsdptelstate.aio.TelescopeState()
 
     async def test_first_timestamp(self):
@@ -211,75 +210,74 @@ class TestTelstateReceiver(asynctest.TestCase):
                                                        telstates=[self.telstate],
                                                        l0_int_time=3.0)
             # Set first value
-            assert_equal(12345, await receiver._first_timestamp(12345))
+            assert 12345 == await receiver._first_timestamp(12345)
             # Try a different value, first value must stick
-            assert_equal(12345, await receiver._first_timestamp(54321))
+            assert 12345 == await receiver._first_timestamp(54321)
             # Set same value
-            assert_equal(12345, await receiver._first_timestamp(12345))
+            assert 12345 == await receiver._first_timestamp(12345)
             # Check the telstate keys
-            assert_equal(12345, await self.telstate['first_timestamp_adc'])
-            assert_equal(3087.75, await self.telstate['first_timestamp'])
+            assert 12345 == await self.telstate['first_timestamp_adc']
+            assert 3087.75 == await self.telstate['first_timestamp']
 
 
 class TestSensorHistory:
-    def setUp(self):
+    def setup_method(self):
         self.sh = ingest_session.SensorHistory('test')
 
     def test_simple(self) -> None:
         self.sh.add(4.0, 'hello')
         self.sh.add(6.0, 'world')
-        assert_equal(self.sh.get(4.0), 'hello')
-        assert_equal(self.sh.get(5.0), 'hello')
-        assert_equal(self.sh.get(6.0), 'world')
-        assert_equal(self.sh.get(7.0), 'world')
-        assert_equal(len(self.sh._data), 1, 'old data was not pruned')
+        assert self.sh.get(4.0) == 'hello'
+        assert self.sh.get(5.0) == 'hello'
+        assert self.sh.get(6.0) == 'world'
+        assert self.sh.get(7.0) == 'world'
+        assert len(self.sh._data) == 1, 'old data was not pruned'
 
     def test_query_empty(self) -> None:
-        assert_is_none(self.sh.get(4.0))
-        assert_equal(self.sh.get(5.0, 'default'), 'default')
+        assert self.sh.get(4.0) is None
+        assert self.sh.get(5.0, 'default') == 'default'
 
     def test_query_before_first(self) -> None:
         self.sh.add(5.0, 'hello')
-        assert_is_none(self.sh.get(4.0))
+        assert self.sh.get(4.0) is None
 
     def test_add_before_query(self) -> None:
         self.sh.get(5.0)
         with assert_logs(ingest_session.logger, logging.WARNING):
             self.sh.add(4.0, 'oops')
-        assert_equal(self.sh.get(5.0), 'oops')
+        assert self.sh.get(5.0) == 'oops'
 
     def test_add_out_of_order(self) -> None:
         self.sh.add(5.0, 'first')
         with assert_logs(ingest_session.logger, logging.WARNING):
             self.sh.add(4.0, 'second')
-        assert_is_none(self.sh.get(4))
+        assert self.sh.get(4) is None
 
     def test_replace_latest(self) -> None:
         self.sh.add(5.0, 'first')
         self.sh.add(5.0, 'second')
-        assert_equal(self.sh.get(5.0), 'second')
+        assert self.sh.get(5.0) == 'second'
 
     def test_query_out_of_order(self) -> None:
         self.sh.get(5.0)
-        with assert_raises(ValueError):
+        with pytest.raises(ValueError):
             self.sh.get(4.0)
 
 
 class TestCBFIngest:
-    @device_test
-    def test_create_proc(self, context, queue):
+    def test_create_proc(self, context, command_queue):
         """Test that an ingest processor can be created on the device"""
         template = ingest_session.CBFIngest.create_proc_template(context, [4, 12], 4096, True, True)
         template.instantiate(
-            queue, 1024, Range(96, 1024 - 96), Range(96, 1024 - 96), 544, 512, 1,
+            command_queue, 1024, Range(96, 1024 - 96), Range(96, 1024 - 96), 544, 512, 1,
             8, 16, [(0, 4), (500, 512)],
             threshold_args={'n_sigma': 11.0})
 
     def test_tune_next(self):
-        assert_equal(2, ingest_session.CBFIngest._tune_next(0, [2, 4, 8, 16]))
-        assert_equal(8, ingest_session.CBFIngest._tune_next(5, [2, 4, 8, 16]))
-        assert_equal(8, ingest_session.CBFIngest._tune_next(8, [2, 4, 8, 16]))
-        assert_equal(21, ingest_session.CBFIngest._tune_next(21, [2, 4, 8, 16]))
+        assert 2 == ingest_session.CBFIngest._tune_next(0, [2, 4, 8, 16])
+        assert 8 == ingest_session.CBFIngest._tune_next(5, [2, 4, 8, 16])
+        assert 8 == ingest_session.CBFIngest._tune_next(8, [2, 4, 8, 16])
+        assert 21 == ingest_session.CBFIngest._tune_next(21, [2, 4, 8, 16])
 
     def test_baseline_permutation(self):
         orig_ordering = np.array([

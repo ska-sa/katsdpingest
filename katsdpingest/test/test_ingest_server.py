@@ -6,13 +6,11 @@ import asyncio
 import copy
 import concurrent.futures
 from unittest import mock
-from typing import List, Dict, Any
+from typing import List, Dict, Any   # noqa: F401
 
-import asynctest
 import async_timeout
 import numpy as np
-from nose.tools import (assert_in, assert_is_not_none, assert_is_instance,
-                        assert_true, assert_equal, assert_almost_equal, assert_raises_regex)
+import pytest
 
 import spead2
 import spead2.recv
@@ -20,7 +18,6 @@ import spead2.send
 import aiokatcp
 import katsdptelstate.aio
 from katsdptelstate.endpoint import Endpoint
-from katsdpsigproc.test.test_accel import device_test
 from katdal.flags import CAM, STATIC, DATA_LOST
 import katsdpmodels.rfi_mask
 import katsdpmodels.band_mask
@@ -104,7 +101,7 @@ class DeepCopyMock(mock.MagicMock):
 
 def decode_heap_ig(heap):
     ig = spead2.ItemGroup()
-    assert_is_not_none(heap)
+    assert heap is not None
     ig.update(heap)
     return ig
 
@@ -119,19 +116,13 @@ def get_heaps(tx):
     return list(rx)
 
 
-class TestIngestDeviceServer(asynctest.TestCase):
+class TestIngestDeviceServer:
     """Tests for :class:`katsdpingest.ingest_server.IngestDeviceServer.
 
     This does not test all the intricacies of flagging, timeseries masking,
     lost data and so on. It is intended to check that the katcp commands
     function and that the correct channels are sent to the correct places.
     """
-
-    def _patch(self, *args, **kwargs):
-        patcher = mock.patch(*args, **kwargs)
-        mock_obj = patcher.start()
-        self.addCleanup(patcher.stop)
-        return mock_obj
 
     def _get_tx(self, thread_pool, endpoints, interface_address, flavour,
                 int_time, channel_range, channel0, all_channels, baselines):
@@ -143,7 +134,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
             raise KeyError('VisSenderSet created with unrecognised endpoints')
 
     def _get_sd_tx(self, thread_pool, endpoints, config):
-        assert_equal(len(endpoints), 1)
+        assert len(endpoints) == 1
         tx = spead2.send.asyncio.InprocStream(thread_pool, [spead2.InprocQueue()])
         self._sd_tx[Endpoint(*endpoints[0])] = tx
         return tx
@@ -200,8 +191,8 @@ class TestIngestDeviceServer(asynctest.TestCase):
         bad[650:750] = True
         return bad
 
-    @device_test
-    async def setUp(self, context, command_queue) -> None:
+    @pytest.fixture(autouse=True)
+    async def _setup(self, context, command_queue, async_stack, mocker) -> None:
         done_future = asyncio.Future()     # type: asyncio.Future[None]
         done_future.set_result(None)
         self._patchers = []                              # type: List[Any]
@@ -240,7 +231,9 @@ class TestIngestDeviceServer(asynctest.TestCase):
             port=7147,
             name='sdp.ingest.1'
         )
-        self.loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=8))
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+        asyncio.get_running_loop().set_default_executor(executor)
+        async_stack.callback(executor.shutdown)
         self.cbf_attr = fake_cbf_attr(4, n_xengs=n_xengs)
         # Put them in at the beginning of time, to ensure they apply to every dump
         await self._telstate.set('i0_baseline_correlation_products_src_streams',
@@ -277,7 +270,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
 
         self._data, self._timestamps = self._create_data()
         self._pauses = None
-        self._Receiver = self._patch(
+        self._Receiver = mocker.patch(
             'katsdpingest.ingest_session.TelstateReceiver',
             side_effect=lambda *args, **kwargs:
                 MockReceiver(self._data, self._timestamps, *args,     # type: ignore
@@ -289,22 +282,25 @@ class TestIngestDeviceServer(asynctest.TestCase):
             tx.send = DeepCopyMock()
             tx.send.return_value = done_future
             tx.sub_channels = len(self.channel_ranges.output)
+            tx.size = 1
         self._tx['continuum'].sub_channels //= self.channel_ranges.cont_factor
-        self._VisSenderSet = self._patch(
+        self._VisSenderSet = mocker.patch(
             'katsdpingest.sender.VisSenderSet', side_effect=self._get_tx)
         self._sd_tx: Dict[Endpoint, spead2.send.asyncio.InprocStream] = {}
-        self._UdpStream = self._patch('spead2.send.asyncio.UdpStream',
-                                      side_effect=self._get_sd_tx)
-        self._patch('katsdpservices.get_interface_address',
-                    side_effect=lambda interface: '127.0.0.' + interface[-1] if interface else None)
+        self._UdpStream = mocker.patch('spead2.send.asyncio.UdpStream',
+                                       side_effect=self._get_sd_tx)
+        mocker.patch(
+            'katsdpservices.get_interface_address',
+            side_effect=lambda interface: '127.0.0.' + interface[-1] if interface else None
+        )
         self._server = IngestDeviceServer(
             user_args, self._telstate_cbf, self.channel_ranges, self.system_attrs, context,
             host=user_args.host, port=user_args.port)
         await self._server.start()
-        self.addCleanup(self._server.stop)
+        async_stack.push_async_callback(self._server.stop)
         self._client = await aiokatcp.Client.connect(user_args.host, user_args.port)
-        self.addCleanup(self._client.wait_closed)
-        self.addCleanup(self._client.close)
+        async_stack.push_async_callback(self._client.wait_closed)
+        async_stack.callback(self._client.close)
 
     async def make_request(self, name: str, *args) -> List[aiokatcp.Message]:
         """Issue a request to the server, timing out if it takes too long.
@@ -321,15 +317,15 @@ class TestIngestDeviceServer(asynctest.TestCase):
         informs : list
             Informs returned with the reply
         """
-        with async_timeout.timeout(15):
+        async with async_timeout.timeout(15):
             reply, informs = await self._client.request(name, *args)
         return informs
 
     async def assert_request_fails(self, msg_re, name, *args):
         """Assert that a request fails, and test the error message against
         a regular expression."""
-        with assert_raises_regex(aiokatcp.FailReply, msg_re):
-            with async_timeout.timeout(15):
+        with pytest.raises(aiokatcp.FailReply, match=msg_re):
+            async with async_timeout.timeout(15):
                 await self._client.request(name, *args)
 
     async def _get_expected(self):
@@ -355,7 +351,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
             + 0.5 * (await self._telstate['sdp_l0_int_time'])
         # Baseline permutation
         bls = BaselineOrdering(self.cbf_attr['bls_ordering'], self.user_args.antenna_mask)
-        inv_permutation = np.empty(len(bls.sdp_bls_ordering), np.int)
+        inv_permutation = np.empty(len(bls.sdp_bls_ordering), int)
         for i, p in enumerate(bls.permutation):
             if p != -1:
                 inv_permutation[p] = i
@@ -363,7 +359,8 @@ class TestIngestDeviceServer(asynctest.TestCase):
         # Sanity check that we've constructed inv_permutation correctly
         np.testing.assert_array_equal(
             await self._telstate['sdp_l0_bls_ordering'],
-            self.cbf_attr['bls_ordering'][inv_permutation])
+            self.cbf_attr['bls_ordering'][inv_permutation]
+        )
         flags = np.empty(vis.shape, np.uint8)
         channel_mask = self.fake_channel_mask()
         channel_mask[820:840] = True     # Merge in band mask
@@ -405,15 +402,15 @@ class TestIngestDeviceServer(asynctest.TestCase):
         tx.start.assert_called_once_with()
         tx.stop.assert_called_once_with()
         calls = tx.send.mock_calls
-        assert_equal(len(expected_vis), len(calls))
+        assert len(expected_vis) == len(calls)
         for i, (vis, flags, ts, call) in enumerate(
                 zip(expected_vis, expected_flags, expected_ts, calls)):
             data, idx, ts_rel = call[1]
-            assert_is_instance(data, Data)
+            assert isinstance(data, Data)
             np.testing.assert_allclose(vis, data.vis[send_slice], rtol=1e-5, atol=1e-6)
             np.testing.assert_array_equal(flags, data.flags[send_slice])
-            assert_equal(i, idx)
-            assert_almost_equal(ts, ts_rel)
+            assert i == idx
+            assert ts == pytest.approx(ts_rel, abs=1e-7)
 
     async def test_init_telstate(self):
         """Test the output metadata in telstate"""
@@ -430,17 +427,17 @@ class TestIngestDeviceServer(asynctest.TestCase):
         bls_ordering.sort()
         for prefix in ['sdp_l0', 'sdp_l0_continuum']:
             factor = 1 if prefix == 'sdp_l0' else self.user_args.continuum_factor
-            assert_equal(1280 // factor, await get_ts('n_chans'))
-            assert_equal((await get_ts('n_chans')) // 4, await get_ts('n_chans_per_substream'))
-            assert_equal(len(bls_ordering), await get_ts('n_bls'))
-            assert_equal(bls_ordering, sorted((await get_ts('bls_ordering')).tolist()))
-            assert_equal(self.cbf_attr['sync_time'], await get_ts('sync_time'))
-            assert_equal(267500000.0, await get_ts('bandwidth'))
-            assert_equal(8 * self.cbf_attr['int_time'], await get_ts('int_time'))
-            assert_equal((464, 1744), await get_ts('channel_range'))
-        assert_equal(1086718750.0, await self._telstate['sdp_l0_center_freq'])
+            assert 1280 // factor == await get_ts('n_chans')
+            assert (await get_ts('n_chans')) // 4 == await get_ts('n_chans_per_substream')
+            assert len(bls_ordering) == await get_ts('n_bls')
+            assert bls_ordering == sorted((await get_ts('bls_ordering')).tolist())
+            assert self.cbf_attr['sync_time'] == await get_ts('sync_time')
+            assert 267500000.0 == await get_ts('bandwidth')
+            assert 8 * self.cbf_attr['int_time'] == await get_ts('int_time')
+            assert (464, 1744) == await get_ts('channel_range')
+        assert 1086718750.0 == await self._telstate['sdp_l0_center_freq']
         # Offset by 7.5 channels to identify the centre of a continuum channel
-        assert_equal(1088286132.8125, await self._telstate['sdp_l0_continuum_center_freq'])
+        assert 1088286132.8125 == await self._telstate['sdp_l0_continuum_center_freq']
 
     async def test_capture(self):
         """Test the core data capture process."""
@@ -454,8 +451,8 @@ class TestIngestDeviceServer(asynctest.TestCase):
 
         # This server sends channels 784:1104 to L0 and 896:1152 to sdisp.
         # Aligning to the sd_continuum_factor (128) gives computed = 768:1152.
-        assert_equal(Range(784, 1104), self.channel_ranges.output)
-        assert_equal(Range(896, 1152), self.channel_ranges.sd_output)
+        assert Range(784, 1104) == self.channel_ranges.output
+        assert Range(896, 1152) == self.channel_ranges.sd_output
         send_range = Range(16, 336)
         self._VisSenderSet.assert_any_call(
             mock.ANY, self.user_args.l0_spectral_spead[1:2], '127.0.0.2',
@@ -474,7 +471,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
             self._channel_average_flags(expected_output_flags, self.user_args.continuum_factor),
             expected_ts, send_range.asslice())
 
-        assert_equal([Endpoint('127.0.0.2', 7149)], list(self._sd_tx.keys()))
+        assert [Endpoint('127.0.0.2', 7149)] == list(self._sd_tx.keys())
         sd_tx = self._sd_tx[Endpoint('127.0.0.2', 7149)]
         expected_sd_vis = self._channel_average(
             expected_vis[:, self.channel_ranges.sd_output.asslice(), :],
@@ -484,9 +481,9 @@ class TestIngestDeviceServer(asynctest.TestCase):
             self.user_args.sd_continuum_factor)
         heaps = get_heaps(sd_tx)
         # First heap should be start-of-stream marker
-        assert_true(heaps[0].is_start_of_stream())
+        assert heaps[0].is_start_of_stream()
         # Following heaps should contain averaged visibility data
-        assert_equal(len(expected_sd_vis), len(heaps) - 2)
+        assert len(expected_sd_vis) == len(heaps) - 2
         for i, heap in enumerate(heaps[1:-1]):
             ig = decode_heap_ig(heap)
             vis = ig['sd_blmxdata'].value
@@ -496,7 +493,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
             np.testing.assert_allclose(expected_sd_vis[i], vis, rtol=1e-5, atol=1e-6)
             np.testing.assert_array_equal(expected_sd_flags[i], flags)
         # Final call must send a stop
-        assert_true(heaps[-1].is_end_of_stream())
+        assert heaps[-1].is_end_of_stream()
 
     async def test_done_when_not_capturing(self):
         """Calling capture-stop when not capturing fails"""
@@ -510,11 +507,11 @@ class TestIngestDeviceServer(asynctest.TestCase):
 
     async def test_enable_disable_debug(self):
         """?enable-debug and ?disable-debug change the log level of session logger"""
-        assert_equal(logging.NOTSET, logging.getLogger('katsdpingest.ingest_session').level)
+        assert logging.NOTSET == logging.getLogger('katsdpingest.ingest_session').level
         await self.make_request('enable-debug')
-        assert_equal(logging.DEBUG, logging.getLogger('katsdpingest.ingest_session').level)
+        assert logging.DEBUG == logging.getLogger('katsdpingest.ingest_session').level
         await self.make_request('disable-debug')
-        assert_equal(logging.NOTSET, logging.getLogger('katsdpingest.ingest_session').level)
+        assert logging.NOTSET == logging.getLogger('katsdpingest.ingest_session').level
 
     async def test_add_sdisp_ip(self):
         """Add additional addresses with add-sdisp-ip."""
@@ -524,14 +521,17 @@ class TestIngestDeviceServer(asynctest.TestCase):
         await self.make_request('add-sdisp-ip', '127.0.0.3:8001')
         await self.make_request('capture-init', 'cb1')
         await self.make_request('capture-done')
-        assert_equal({Endpoint('127.0.0.2', 7149),
-                      Endpoint('127.0.0.3', 8000),
-                      Endpoint('127.0.0.4', 7149)},
-                     self._sd_tx.keys())
+        assert (
+            {
+                Endpoint('127.0.0.2', 7149),
+                Endpoint('127.0.0.3', 8000),
+                Endpoint('127.0.0.4', 7149),
+            } == self._sd_tx.keys()
+        )
         # We won't check the contents, since that is tested elsewhere. Just
         # check that all the streams got the expected number of heaps.
         for tx in self._sd_tx.values():
-            assert_equal(5, len(get_heaps(tx)))
+            assert 5 == len(get_heaps(tx))
 
     async def test_drop_sdisp_ip_not_capturing(self):
         """Dropping a sdisp IP when not capturing sends no data at all."""
@@ -539,7 +539,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
         await self.make_request('capture-init', 'cb1')
         await self.make_request('capture-done')
         sd_tx = self._sd_tx[Endpoint('127.0.0.2', 7149)]
-        assert_equal([], get_heaps(sd_tx))
+        assert [] == get_heaps(sd_tx)
 
     async def test_drop_sdisp_ip_capturing(self):
         """Dropping a sdisp IP when capturing sends a stop heap."""
@@ -554,7 +554,7 @@ class TestIngestDeviceServer(asynctest.TestCase):
         )
         sd_rx.add_inproc_reader(sd_tx.queues[0])
         heaps = []
-        with async_timeout.timeout(10):
+        async with async_timeout.timeout(10):
             for i in range(2):
                 heaps.append(await sd_rx.get())
         await self.make_request('drop-sdisp-ip', '127.0.0.2')
@@ -566,11 +566,11 @@ class TestIngestDeviceServer(asynctest.TestCase):
                 heaps.append(await sd_rx.get())
             except spead2.Stopped:
                 break
-        assert_equal(3, len(heaps))     # start, one data, and stop heaps
-        assert_true(heaps[0].is_start_of_stream())
+        assert 3 == len(heaps)     # start, one data, and stop heaps
+        assert heaps[0].is_start_of_stream()
         ig = decode_heap_ig(heaps[1])
-        assert_in('sd_blmxdata', ig)
-        assert_true(heaps[2].is_end_of_stream())
+        assert 'sd_blmxdata' in ig
+        assert heaps[2].is_end_of_stream()
 
     async def test_drop_sdisp_ip_missing(self):
         """Dropping an unregistered IP address fails"""
@@ -583,16 +583,21 @@ class TestIngestDeviceServer(asynctest.TestCase):
         for inform in informs:
             levels[inform.arguments[0]] = inform.arguments[1]
         # Check that some known logger appears in the list
-        assert_in(b'aiokatcp.connection', levels)
-        assert_equal(b'NOTSET', levels[b'aiokatcp.connection'])
+        assert b'aiokatcp.connection' in levels
+        assert b'NOTSET' == levels[b'aiokatcp.connection']
 
     async def test_internal_log_level_query_one(self):
         """Test internal-log-level query with one parameter"""
         informs = await self.make_request('internal-log-level', 'aiokatcp.connection')
-        assert_equal(1, len(informs))
-        assert_equal(aiokatcp.Message.inform('internal-log-level', b'aiokatcp.connection',
-                                             b'NOTSET', mid=informs[0].mid),
-                     informs[0])
+        assert 1 == len(informs)
+        assert (
+            aiokatcp.Message.inform(
+                'internal-log-level',
+                b'aiokatcp.connection',
+                b'NOTSET',
+                mid=informs[0].mid
+            ) == informs[0]
+        )
 
     async def test_internal_log_level_query_one_missing(self):
         """Querying internal-log-level with a non-existent logger fails"""
@@ -601,8 +606,9 @@ class TestIngestDeviceServer(asynctest.TestCase):
     async def test_internal_log_level_set(self):
         """Set a logger level via internal-log-level"""
         await self.make_request('internal-log-level', 'katcp.server', 'INFO')
-        assert_equal(logging.INFO, logging.getLogger('katcp.server').level)
+        assert logging.INFO == logging.getLogger('katcp.server').level
         await self.make_request('internal-log-level', 'katcp.server', 'NOTSET')
-        assert_equal(logging.NOTSET, logging.getLogger('katcp.server').level)
+        assert logging.NOTSET == logging.getLogger('katcp.server').level
         await self.assert_request_fails(
-            'Unknown log level', 'internal-log-level', 'katcp.server', 'DUMMY')
+            'Unknown log level', 'internal-log-level', 'katcp.server', 'DUMMY'
+        )
